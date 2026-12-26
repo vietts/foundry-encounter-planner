@@ -118,6 +118,13 @@ const expand = monsters => monsters.flatMap(m => {
 
 const { ApplicationV2 } = foundry.applications.api;
 
+/** The plan as stored in the world, complete and with at least one encounter. A copy: editing it changes nothing. */
+function storedPlan() {
+  const p = foundry.utils.mergeObject(emptyPlan(), foundry.utils.deepClone(game.settings.get(ID, "plan") ?? {}), { inplace: false });
+  if (!p.encounters.length) p.encounters.push(newEncounter(1));
+  return p;
+}
+
 class EncounterPlanner extends ApplicationV2 {
   static DEFAULT_OPTIONS = {
     id: ID,
@@ -126,11 +133,7 @@ class EncounterPlanner extends ApplicationV2 {
     position: { width: 1120, height: 780 }
   };
 
-  plan = (() => {
-    const p = foundry.utils.mergeObject(emptyPlan(), game.settings.get(ID, "plan") ?? {}, { inplace: false });
-    if (!p.encounters.length) p.encounters.push(newEncounter(1));
-    return p;
-  })();
+  plan = storedPlan();
   query = "";
   crFilter = "";
   repeats = {};
@@ -146,7 +149,21 @@ class EncounterPlanner extends ApplicationV2 {
 
   save() {
     clearTimeout(this._timer);
-    this._timer = setTimeout(() => game.settings.set(ID, "plan", this.plan), 400);
+    this._timer = setTimeout(() => { this._timer = null; game.settings.set(ID, "plan", this.plan); }, 400);
+  }
+
+  /**
+   * The stored plan changed: take it, unless it is this window's own save coming back. The plan can be edited from
+   * elsewhere (another GM, the phone companion), and a window holding an old copy would save over those edits.
+   * A change made here and not saved yet (the 400 ms above) wins: it is about to be written anyway.
+   */
+  sync() {
+    if (this._timer) return;
+    const stored = storedPlan();
+    if (JSON.stringify(stored) === JSON.stringify(this.plan)) return;
+    this.plan = stored;
+    this.repeats = {};
+    if (this.rendered) this.render();
   }
 
   party() {
@@ -481,7 +498,7 @@ function open() {
 }
 
 Hooks.once("init", () => {
-  game.settings.register(ID, "plan", { scope: "world", config: false, type: Object, default: emptyPlan() });
+  game.settings.register(ID, "plan", { scope: "world", config: false, type: Object, default: emptyPlan(), onChange: () => planner?.sync() });
   game.settings.register(ID, "sources", { scope: "world", config: false, type: Array, default: [], onChange: () => { INDEX = null; } });
   game.settings.registerMenu(ID, "sourcesMenu", {
     name: "EP.Sources.Name", label: "EP.Sources.Label", hint: "EP.Sources.Hint",
